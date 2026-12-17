@@ -1,0 +1,311 @@
+// Infinity Bull admin — Phase 1 schema.
+// Money is Decimal(18,2) with a currency code. Records are never hard-deleted.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────── Admins (Better Auth tables) ─────────────────────────
+
+model User {
+  id            String    @id
+  name          String
+  email         String    @unique
+  emailVerified Boolean   @default(false)
+  image         String?
+  isActive      Boolean   @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  sessions Session[]
+  accounts Account[]
+  auditLog AuditLog[]
+  entryHistory ScheduleEntryHistory[]
+
+  @@map("admin_users")
+}
+
+model Session {
+  id        String   @id
+  expiresAt DateTime
+  token     String   @unique
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verifications")
+}
+
+// ───────────────────────── Settings and counters ─────────────────────────
+
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+
+  @@map("app_settings")
+}
+
+/// One row per prefix and year. Locked (SELECT … FOR UPDATE) while a number is issued.
+model SequenceCounter {
+  prefix  String // "INF" for members, "PUR" for purchases
+  year    Int
+  lastSeq Int    @default(0)
+
+  @@id([prefix, year])
+  @@map("sequence_counters")
+}
+
+// ───────────────────────── Members ─────────────────────────
+
+enum MemberStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+model Member {
+  id            String       @id @default(cuid())
+  membershipId  String       @unique // e.g. "INF 0001/27"
+  idYear        Int
+  idSeq         Int
+  fullName      String
+  photoKey      String?
+  state         String
+  country       String
+  referrerId    String?
+  referrer      Member?      @relation("Referrals", fields: [referrerId], references: [id])
+  referrals     Member[]     @relation("Referrals")
+  walletAddress String?
+  walletName    String?
+  registeredAt  DateTime     @default(now())
+  status        MemberStatus @default(ACTIVE)
+  remarks       String?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  purchases PackagePurchase[]
+  entries   ScheduleEntry[]
+
+  @@unique([idYear, idSeq])
+  @@index([fullName])
+  @@index([status])
+  @@index([country, state])
+  @@index([referrerId])
+  @@map("members")
+}
+
+// ───────────────────────── Packages and schedule templates ─────────────────────────
+
+enum ActiveStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum PeriodUnit {
+  DAYS
+  WEEKS
+  MONTHS
+}
+
+model Package {
+  id               String       @id @default(cuid())
+  name             String       @unique
+  description      String?
+  value            Decimal      @db.Decimal(18, 2)
+  currency         String       @default("USD")
+  status           ActiveStatus @default(ACTIVE)
+  eligibilityNotes String?
+  remarks          String?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  templates ScheduleTemplate[]
+  purchases PackagePurchase[]
+
+  @@map("packages")
+}
+
+model ScheduleTemplate {
+  id               String       @id @default(cuid())
+  packageId        String
+  package          Package      @relation(fields: [packageId], references: [id])
+  level            Int // 1, 2 or 3
+  name             String
+  entryAmount      Decimal      @db.Decimal(18, 2)
+  currency         String       @default("USD")
+  startOffsetValue Int
+  startOffsetUnit  PeriodUnit
+  intervalValue    Int
+  intervalUnit     PeriodUnit
+  totalEntries     Int
+  eligibilityNotes String?
+  status           ActiveStatus @default(ACTIVE)
+  remarks          String?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  // "At most one ACTIVE template per package and level" is enforced by a partial
+  // unique index added in the migration SQL (Prisma cannot express it).
+  @@index([packageId, level])
+  @@map("schedule_templates")
+}
+
+// ───────────────────────── Purchases and entries ─────────────────────────
+
+enum PurchaseStatus {
+  PENDING_CONFIRMATION
+  CONFIRMED
+  CANCELLED
+  ON_HOLD
+}
+
+model PackagePurchase {
+  id               String         @id @default(cuid())
+  purchaseRef      String         @unique // e.g. "PUR 0001/27"
+  refYear          Int
+  refSeq           Int
+  memberId         String
+  member           Member         @relation(fields: [memberId], references: [id])
+  packageId        String
+  package          Package        @relation(fields: [packageId], references: [id])
+  packageValue     Decimal        @db.Decimal(18, 2) // copy of the package value, editable per purchase
+  currency         String         @default("USD")
+  confirmationDate DateTime?      @db.Date
+  status           PurchaseStatus @default(PENDING_CONFIRMATION)
+  /// Full copy of the Level 1 template used to generate entries, taken at confirmation.
+  scheduleSnapshot Json?
+  remarks          String?
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  entries ScheduleEntry[]
+
+  @@unique([refYear, refSeq])
+  @@index([memberId])
+  @@index([packageId])
+  @@index([status])
+  @@map("package_purchases")
+}
+
+enum EntryState {
+  DRAFT
+  OPEN
+  PAID
+  ON_HOLD
+  CANCELLED
+}
+
+model ScheduleEntry {
+  id              String          @id @default(cuid())
+  entryRef        String          @unique // e.g. "PUR 0001/27-L1-03"
+  purchaseId      String
+  purchase        PackagePurchase @relation(fields: [purchaseId], references: [id])
+  memberId        String
+  member          Member          @relation(fields: [memberId], references: [id])
+  level           Int
+  entryNo         Int
+  scheduledDate   DateTime        @db.Date
+  scheduledAmount Decimal         @db.Decimal(18, 2)
+  currency        String          @default("USD")
+  state           EntryState      @default(DRAFT)
+  /// True when the entry was put On Hold because its purchase went On Hold,
+  /// so it returns to Open when the purchase is confirmed again.
+  heldByPurchase  Boolean         @default(false)
+  paidDate        DateTime?       @db.Date
+  paymentRef      String?
+  recordedAmount  Decimal?        @db.Decimal(18, 2)
+  remarks         String?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  history ScheduleEntryHistory[]
+
+  @@unique([purchaseId, level, entryNo])
+  @@index([memberId])
+  @@index([state, scheduledDate])
+  @@map("schedule_entries")
+}
+
+/// Append-only. One row per change to an entry.
+model ScheduleEntryHistory {
+  id             String      @id @default(cuid())
+  entryId        String
+  entry          ScheduleEntry @relation(fields: [entryId], references: [id])
+  fromState      EntryState?
+  toState        EntryState
+  paidDate       DateTime?   @db.Date
+  paymentRef     String?
+  recordedAmount Decimal?    @db.Decimal(18, 2)
+  remarks        String?
+  adminId        String?
+  admin          User?       @relation(fields: [adminId], references: [id])
+  createdAt      DateTime    @default(now())
+
+  @@index([entryId])
+  @@map("schedule_entry_history")
+}
+
+// ───────────────────────── Audit ─────────────────────────
+
+/// Append-only. One row per administrative action (PRD §15).
+model AuditLog {
+  id            String   @id @default(cuid())
+  action        String // e.g. "member.create", "purchase.status_change"
+  module        String // e.g. "Members", "Purchases"
+  recordType    String?
+  recordId      String?
+  recordRef     String? // human reference, e.g. "INF 0001/27"
+  adminId       String?
+  admin         User?    @relation(fields: [adminId], references: [id])
+  previousValue Json?
+  newValue      Json?
+  remarks       String?
+  createdAt     DateTime @default(now())
+
+  @@index([recordType, recordId])
+  @@index([createdAt])
+  @@map("audit_log")
+}
