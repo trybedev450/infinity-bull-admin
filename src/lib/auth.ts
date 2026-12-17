@@ -7,7 +7,17 @@ import { sendEmail } from "@/server/email";
 
 // Admin authentication (PRD §3.2). There is no public sign-up: admins are created
 // from the Admin Users screen or the `npm run create-admin` script.
+// Site address: BETTER_AUTH_URL when set, else the production address Vercel provides.
+// Vercel preview deployments (their own *.vercel.app address) are trusted too.
+const vercelHost = (h?: string) => (h ? `https://${h}` : undefined);
+const baseURL = process.env.BETTER_AUTH_URL || vercelHost(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+const trustedOrigins = [vercelHost(process.env.VERCEL_URL), vercelHost(process.env.VERCEL_BRANCH_URL)].filter(
+  (o): o is string => !!o,
+);
+
 export const auth = betterAuth({
+  baseURL,
+  trustedOrigins,
   database: prismaAdapter(db, { provider: "postgresql" }),
   emailAndPassword: {
     enabled: true,

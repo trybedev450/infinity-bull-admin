@@ -49,3 +49,6 @@ next-env.d.ts
 /.windsurf
 /.claude
 /skills-lock.json
+
+# Local notes with demo logins (never commit)
+/demo-login.txt
